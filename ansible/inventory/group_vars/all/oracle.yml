@@ -13,8 +13,7 @@ oracle_ocpus: 2
 oracle_memory_gb: 12
 oracle_instance_display_name: "Oracle-ARM-Master"
 
-oracle_catcher_min_wait: 30
-oracle_catcher_max_wait: 60
+oracle_catcher_auto_launch: false
 
 # === Vault secrets links (values are in vault.yml) ===
 oracle_user_ocid:     "{{ vault_oracle_user_ocid }}"

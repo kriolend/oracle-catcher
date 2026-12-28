@@ -1,8 +1,10 @@
 ---
-- name: Deploy Oracle Catcher on Master node
-  hosts: master
+- name: Deploy the Oracle Catcher to the dedicated inventory group
+  hosts: oracle_catcher
   become: true
+  pre_tasks:
+    - name: Require exactly one scheduler host
+      ansible.builtin.assert:
+        that: groups['oracle_catcher'] | length == 1
   roles:
     - oracle_catcher
-  # Why master only: Oracle Catcher is one process. It hunts for the ARM instance.
-  # We do not run it on workers. This prevents API block (429 rate limit).

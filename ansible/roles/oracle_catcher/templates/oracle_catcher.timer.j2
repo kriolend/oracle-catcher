@@ -1,0 +1,10 @@
+[Unit]
+Description=Hourly Oracle capacity check
+
+[Timer]
+OnBootSec=10min
+OnUnitInactiveSec=1h
+Unit=oracle_catcher.service
+
+[Install]
+WantedBy=timers.target

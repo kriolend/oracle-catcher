@@ -2,46 +2,76 @@ name: Oracle Catcher
 
 on:
   schedule:
-    # Запускать каждые 5 минут
-    - cron: '*/5 * * * *'
+    - cron: '17 * * * *'
   workflow_dispatch:
-    # Разрешает ручной запуск из интерфейса GitHub
+    inputs:
+      mode:
+        description: 'check = preview, run = one cycle, resume = clear reviewed stop and preview'
+        type: choice
+        options: [check, run, resume]
+        default: check
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oracle-catcher
+  cancel-in-progress: false
 
 jobs:
   catch:
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.ORACLE_AUTO_LAUNCH == 'true')
     runs-on: ubuntu-latest
-    
-    # Таймаут job'ы. Должен превышать ORACLE_CATCHER_RUN_DURATION + максимальную паузу между попытками.
     timeout-minutes: 10
-
+    env:
+      MODE: ${{ inputs.mode || 'run' }}
     steps:
-    - name: Checkout repository
-      uses: actions/checkout@v4
-
-    - name: Set up Python
-      uses: actions/setup-python@v5
-      with:
-        python-version: '3.10'
-        
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install oci
-
-    - name: Run Oracle Catcher
-      env:
-        ORACLE_USER_OCID: ${{ secrets.ORACLE_USER_OCID }}
-        ORACLE_API_KEY: ${{ secrets.ORACLE_API_KEY }}
-        ORACLE_FINGERPRINT: ${{ secrets.ORACLE_FINGERPRINT }}
-        ORACLE_TENANCY_OCID: ${{ secrets.ORACLE_TENANCY_OCID }}
-        ORACLE_REGION: ${{ secrets.ORACLE_REGION }}
-        ORACLE_AVAILABILITY_DOMAINS: ${{ secrets.ORACLE_AVAILABILITY_DOMAINS }}
-        ORACLE_IMAGE_ID: ${{ secrets.ORACLE_IMAGE_ID }}
-        ORACLE_SHAPE: ${{ secrets.ORACLE_SHAPE }}
-        ORACLE_SUBNET_OCID: ${{ secrets.ORACLE_SUBNET_OCID }}
-        ORACLE_SSH_PUBLIC_KEY: ${{ secrets.ORACLE_SSH_PUBLIC_KEY }}
-        ORACLE_INSTANCE_DISPLAY_NAME: ${{ secrets.ORACLE_INSTANCE_DISPLAY_NAME }}
-        ORACLE_CATCHER_MIN_WAIT: "10"
-        ORACLE_CATCHER_MAX_WAIT: "30"
-        ORACLE_CATCHER_RUN_DURATION: "240"
-      run: python scripts/oracle_catcher_gh.py
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.12'
+      - run: 'python -m pip install --only-binary=:all: -r requirements.txt'
+      - name: Restore non-secret cooldown state
+        id: restore
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .oracle-catcher/state.json
+          key: catcher-v2-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: catcher-v2-
+      - name: Require preview on first use or lost cache
+        if: env.MODE == 'run'
+        run: |
+          test -s .oracle-catcher/state.json || {
+            echo "::error::Missing state. Review the OCI console, then dispatch check."
+            exit 1
+          }
+      - name: Check capacity and reconcile instance
+        id: catcher
+        env:
+          ORACLE_USER_OCID: ${{ secrets.ORACLE_USER_OCID }}
+          ORACLE_API_KEY: ${{ secrets.ORACLE_API_KEY }}
+          ORACLE_FINGERPRINT: ${{ secrets.ORACLE_FINGERPRINT }}
+          ORACLE_TENANCY_OCID: ${{ secrets.ORACLE_TENANCY_OCID }}
+          ORACLE_REGION: ${{ secrets.ORACLE_REGION }}
+          ORACLE_AVAILABILITY_DOMAINS: ${{ secrets.ORACLE_AVAILABILITY_DOMAINS }}
+          ORACLE_IMAGE_ID: ${{ secrets.ORACLE_IMAGE_ID }}
+          ORACLE_SHAPE: ${{ secrets.ORACLE_SHAPE }}
+          ORACLE_SUBNET_OCID: ${{ secrets.ORACLE_SUBNET_OCID }}
+          ORACLE_SSH_PUBLIC_KEY: ${{ secrets.ORACLE_SSH_PUBLIC_KEY }}
+          ORACLE_INSTANCE_DISPLAY_NAME: ${{ secrets.ORACLE_INSTANCE_DISPLAY_NAME }}
+          ORACLE_OCPUS: ${{ secrets.ORACLE_OCPUS }}
+          ORACLE_MEMORY_GB: ${{ secrets.ORACLE_MEMORY_GB }}
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+          EMAIL_APP_PASSWORD: ${{ secrets.EMAIL_APP_PASSWORD }}
+        run: python scripts/oracle_catcher_gh.py --state .oracle-catcher/state.json --mode "$MODE"
+      - name: Save cooldown even after throttling or errors
+        if: always() && steps.catcher.outcome != 'skipped' && hashFiles('.oracle-catcher/state.json') != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .oracle-catcher/state.json
+          key: catcher-v2-${{ github.run_id }}-${{ github.run_attempt }}
